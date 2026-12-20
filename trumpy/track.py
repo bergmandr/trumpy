@@ -40,6 +40,11 @@ class Track:
         return self.positions[:, 2]
 
     @property
+    def midpoints(self) -> np.ndarray:
+        """shape (nseg, 3) 3D coordinates at density-weighted segment midpoints (m)."""
+        return self.positions + self.dlmid[:, np.newaxis] * self.track_uv[np.newaxis, :]
+
+    @property
     def altitude(self) -> np.ndarray:
         """shape (nseg,) altitude at segment mid-points (m)."""
         # Step halfway down the segment along the track Z-axis.

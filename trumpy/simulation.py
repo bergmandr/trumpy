@@ -1,3 +1,4 @@
+import inspect
 import numpy as np
 import awkward as ak
 from typing import Protocol, Iterator, Tuple
@@ -58,6 +59,15 @@ class Simulation:
         # Initialize the global random number generator for this run
         self.rng = np.random.default_rng(seed)
 
+        # Check once whether experiment.trace_photons accepts transmission/atmosphere for Cherenkov
+        trace_params = inspect.signature(self.experiment.trace_photons).parameters
+        self._trace_accepts_cherenkov = (
+            "transmission" in trace_params and "atmosphere" in trace_params
+        )
+        self._atmos_supports_cherenkov = hasattr(
+            self.atmosphere, "get_cherenkov_production"
+        )
+
     def run(self)->ak.Array:
         """
         Executes the main event loop and returns an Awkward record array of triggered events.
@@ -73,24 +83,50 @@ class Simulation:
             if not self.experiment.passes_fast_cuts(track):
                 continue
 
-            # 3. Light Emission (Fluorescence)
+            wl = self.experiment.wavelength_bands
+
+            # 3. Light Emission (Fluorescence & Cherenkov)
             # Yield shape: (nseg, n_wavelengths)
             photon_production = self.atmosphere.get_fluorescence_yield(
-                track.altitude, track.dedep, self.experiment.wavelength_bands
+                track.altitude, track.dedep, wl
             )
+            track.nfl = photon_production
 
-            # 4. Atmospheric Transmission
+            if self._atmos_supports_cherenkov:
+                track.pcv, track.ncv = self.atmosphere.get_cherenkov_production(
+                    track.positions,
+                    track.track_uv,
+                    track.dlseg,
+                    track.dlmid,
+                    track.dxseg,
+                    track.age,
+                    track.nch,
+                    wl,
+                )
+
+            # 4. Atmospheric Transmission (from segment midpoints to mirrors)
             # Transmission shape: (nseg, n_mirrors, n_wavelengths)
             transmission = self.atmosphere.get_transmission(
-                track.positions, self.experiment.mirror_centers, self.experiment.wavelength_bands
+                track.midpoints, self.experiment.mirror_centers, wl
             )
             
-            # Broadcast to find actual photons reaching the apertures
+            # Broadcast to find actual fluorescence photons reaching the apertures
             photons_at_mirrors = photon_production[:, np.newaxis, :] * transmission
 
             # 5. Ray Tracing (Optics)
             # pe_times is a jagged Awkward array grouped by PMT ID
-            pe_times = self.experiment.trace_photons(track, photons_at_mirrors, self.rng)
+            if self._trace_accepts_cherenkov and self._atmos_supports_cherenkov:
+                pe_times = self.experiment.trace_photons(
+                    track,
+                    photons_at_mirrors,
+                    self.rng,
+                    transmission=transmission,
+                    atmosphere=self.atmosphere,
+                )
+            else:
+                pe_times = self.experiment.trace_photons(
+                    track, photons_at_mirrors, self.rng
+                )
 
             # 6. Electronics & Trigger
             # Applies analog shaping, PMT gains, noise, FADC sampling, and evaluates trigger

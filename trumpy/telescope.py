@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Optional, Union
+from typing import Any, Optional, Union
 import numpy as np
 import awkward as ak
 from scipy.spatial.transform import Rotation
@@ -363,6 +363,8 @@ class FDSite:
         self,
         track: Track,
         attenuated_fluorescence: Optional[np.ndarray] = None,
+        transmission: Optional[np.ndarray] = None,
+        atmosphere: Optional[Any] = None,
     ) -> ObservedTrack:
         """
         Vectorized computation of site-frame geometry, solid angles, and arriving photon fluxes.
@@ -373,6 +375,11 @@ class FDSite:
         track : Track
         attenuated_fluorescence : optional (nseg, n_mirrors, n_wavelengths) array of
             fluorescence photons after atmospheric transmission (before solid angle geoFactor).
+        transmission : optional (nseg, n_mirrors, n_wavelengths) atmospheric transmission
+            between segment midpoints and mirrors. Used together with `atmosphere` to
+            compute direct, Mie-scattered, and Rayleigh-scattered Cherenkov fluxes.
+        atmosphere : optional Atmosphere instance providing Cherenkov scatter fractions
+            and phase functions.
 
         Returns
         -------
@@ -457,11 +464,80 @@ class FDSite:
             # Transpose (nseg, n_mirrors, n_wl) -> (n_mirrors, nseg, n_wl) and multiply by geo_factor
             att_fl_mnw = np.swapaxes(attenuated_fluorescence, 0, 1)
             n_fl = att_fl_mnw * geo_factor[:, :, np.newaxis]
+        elif transmission is not None:
+            trans_mnw = np.swapaxes(transmission, 0, 1)
+            n_fl = track.nfl[np.newaxis, :, :] * trans_mnw * geo_factor[:, :, np.newaxis]
         else:
             # Use track.nfl if populated
             n_fl = track.nfl[np.newaxis, :, :] * geo_factor[:, :, np.newaxis]
 
         zeros_flux = np.zeros((self.n_mirrors, track.nseg, n_wl), dtype=np.float64)
+        if atmosphere is not None and transmission is not None:
+            trans_mnw = np.swapaxes(transmission, 0, 1)
+
+            if (
+                track.pcv.shape == (track.nseg, n_wl)
+                and track.ncv.shape == (track.nseg, n_wl)
+            ):
+                pcv, ncv = track.pcv, track.ncv
+            else:
+                pcv, ncv = atmosphere.get_cherenkov_production(
+                    track.positions,
+                    track.track_uv,
+                    track.dlseg,
+                    track.dlmid,
+                    track.dxseg,
+                    track.age,
+                    track.nch,
+                    self.wavelength_bands,
+                )
+
+            cv_dir_src = np.zeros((track.nseg, n_wl), dtype=np.float64)
+            beam_avg = np.zeros((track.nseg, n_wl), dtype=np.float64)
+            if track.nseg > 1:
+                # fdsite.c:260-265: direct from pcv[i+1], scattered from average of beam in segment
+                cv_dir_src[:-1] = pcv[1:]
+                beam_avg[:-1] = 0.5 * (ncv[1:] + ncv[:-1])
+
+            fmie, fray = atmosphere.get_cherenkov_scatter_fractions(
+                track.positions,
+                track.track_uv,
+                track.dlseg,
+                track.dxseg,
+                self.wavelength_bands,
+            )
+            # fdsite.c:275-276: scattered Cherenkov as fraction of beam
+            cv_mie_src = beam_avg * fmie * (1.0 - fray)
+            cv_ray_src = beam_avg * fray * (1.0 - fmie)
+
+            # fdsite.c:283-285: phase functions evaluated at segment midpoint altitude & q_view
+            alt_mid = track.midpoints[:, 2]
+            pf_cer, pf_mie, pf_ray = atmosphere.get_cherenkov_phase_functions(
+                alt_mid, track.age, q_view
+            )
+
+            # fdsite.c:283-292: 4*pi*geo_factor = cq * Area / r^2 (solid angle of mirror)
+            omega = 4.0 * np.pi * geo_factor
+            n_cv_dir = (
+                cv_dir_src[np.newaxis, :, :]
+                * trans_mnw
+                * (omega * pf_cer[np.newaxis, :])[:, :, np.newaxis]
+            )
+            n_cv_mie = (
+                cv_mie_src[np.newaxis, :, :]
+                * trans_mnw
+                * (omega * pf_mie[np.newaxis, :])[:, :, np.newaxis]
+            )
+            n_cv_ray = (
+                cv_ray_src[np.newaxis, :, :]
+                * trans_mnw
+                * (omega * pf_ray[np.newaxis, :])[:, :, np.newaxis]
+            )
+        else:
+            n_cv_dir = zeros_flux.copy()
+            n_cv_mie = zeros_flux.copy()
+            n_cv_ray = zeros_flux.copy()
+
         return ObservedTrack(
             site_id=self.site_id,
             rp=rp,
@@ -471,9 +547,9 @@ class FDSite:
             q_view=q_view,
             distance=dist,
             n_fl=n_fl,
-            n_cv_dir=zeros_flux.copy(),
-            n_cv_mie=zeros_flux.copy(),
-            n_cv_ray=zeros_flux.copy(),
+            n_cv_dir=n_cv_dir,
+            n_cv_mie=n_cv_mie,
+            n_cv_ray=n_cv_ray,
             uv=uv_site,
             rimp=rimp,
             local_vsite=obt_local_vsite,
@@ -845,14 +921,20 @@ class FDSite:
         track: Track,
         photons_at_mirrors: np.ndarray,
         rng: np.random.Generator,
+        transmission: Optional[np.ndarray] = None,
+        atmosphere: Optional[Any] = None,
     ) -> PETimes:
         """
         Satisfies Experiment.trace_photons() protocol for Simulation.run().
         Takes atmospheric-attenuated photon production (nseg, n_mirrors, n_wavelengths),
-        computes ObservedTrack, runs ray-tracing, and returns PETimes.
+        computes ObservedTrack (including Cherenkov light when `transmission` and
+        `atmosphere` are provided), runs ray-tracing, and returns PETimes.
         """
         observed_track = self.get_observed_track(
-            track, attenuated_fluorescence=photons_at_mirrors
+            track,
+            attenuated_fluorescence=photons_at_mirrors,
+            transmission=transmission,
+            atmosphere=atmosphere,
         )
         return self.get_accepted_track(track, observed_track, rng)
 
