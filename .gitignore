@@ -12,4 +12,4 @@ wheels/
 old/
 .python-version
 launch.json
-repomix-output-*
+repomix-output*
