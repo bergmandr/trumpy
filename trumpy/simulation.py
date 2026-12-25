@@ -134,13 +134,20 @@ class Simulation:
 
             # 7. Data Collection
             if is_triggered:
+                xmax_val = track.xmax
+                if xmax_val is None and track.profile is not None and hasattr(track.profile, "xmax"):
+                    xmax_val = float(track.profile.xmax)
                 # We package the event into a dictionary that maps perfectly to Awkward records
                 event_data = {
                     "trial_id": trial_id,
                     "timestamp": timestamp,
                     "primary_species": track.species,
                     "log_e": track.log_e,
-                    "readout": readout  # Contains pmt_ids, FADC traces, etc.
+                    "zenith": float(track.zenith),
+                    "impact_v": np.asarray(track.impact_v, dtype=np.float64).tolist(),
+                    "track_uv": np.asarray(track.track_uv, dtype=np.float64).tolist(),
+                    "xmax": float(xmax_val) if xmax_val is not None else float("nan"),
+                    "readout": readout  # Contains pmt_ids/waveforms or lightweight pixel records
                 }
                 triggered_events.append(event_data)
 

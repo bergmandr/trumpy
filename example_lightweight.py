@@ -1,8 +1,15 @@
+import time
 import numpy as np
 
 from trumpy.atmosphere import AerosolModel, Atmosphere, HydrostaticProfile
 from trumpy.camera import OpticalThroughput
 from trumpy.fluorescence import KakimotoYield, default_wavelength_bands
+from trumpy.generator import (
+    AirShowerGenerator,
+    AugerLRProfileSampler,
+    CircleImpactRegion,
+    FlatEarthGeometry,
+)
 from trumpy.lightweight import (
     LightweightSite,
     LightweightSiteGeometry,
@@ -159,6 +166,59 @@ def main():
         seed=1337,
     )
     print_event_summary("Single Rectangular Aperture (0.5 deg pixels)", sim_single.run())
+
+    # 3. Monte Carlo throw with AirShowerGenerator (flat Xmax, sin*cos zenith, circle ground region)
+    n_mc = 200
+    mc_source = AirShowerGenerator(
+        atmosphere=atmos,
+        impact_region=CircleImpactRegion(center_xy=(0.0, 0.0), radius_m=15000.0),
+        log_e=19.0,
+        zenith_range_deg=(0.0, 60.0),
+        profile_sampler=AugerLRProfileSampler(
+            xmax_range=(550.0, 950.0),
+            l_mean=225.0,
+            l_std=12.0,
+            r_mean=0.27,
+            r_std=0.04,
+            dedx_model=1,
+            invisible_energy_fraction=0.0,
+        ),
+        earth=FlatEarthGeometry(ground_altitude_m=1400.0),
+        dx_step=5.0,
+    )
+    site_mc = LightweightSite(
+        site_id=2,
+        geometry=geom_single,
+        wavelength_bands=wl,
+        throughput=throughput,
+        pixel_size_deg=1.0,
+        trigger=trigger,
+    )
+    sim_mc = Simulation(
+        experiment=site_mc,
+        atmosphere=atmos,
+        source=mc_source,
+        schedule=FixedTrialsSchedule(n_trials=n_mc),
+        seed=2026,
+    )
+    t0 = time.perf_counter()
+    mc_results = sim_mc.run()
+    elapsed = time.perf_counter() - t0
+    trig_frac = len(mc_results) / n_mc
+    aperture_km2_sr = trig_frac * (mc_source.thrown_aperture_m2_sr * 1.0e-6)
+    print(f"\n=== AirShowerGenerator MC Throw ({n_mc} trials, logE=19.0, flat Xmax 550..950) ===")
+    print(
+        f"  Triggered: {len(mc_results)}/{n_mc} ({100.0 * trig_frac:.1f}%), "
+        f"estimated A*Omega = {aperture_km2_sr:.1f} km^2 sr "
+        f"({1000.0 * elapsed / n_mc:.2f} ms/trial)"
+    )
+    if len(mc_results) > 0:
+        xm = np.asarray(mc_results.xmax)
+        zn = np.rad2deg(np.asarray(mc_results.zenith))
+        print(
+            f"  Triggered Xmax range: {xm.min():.1f}..{xm.max():.1f} g/cm^2; "
+            f"zenith range: {zn.min():.1f}..{zn.max():.1f} deg"
+        )
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 import numpy as np
 import awkward as ak
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 @dataclass
 class Track:
@@ -31,6 +31,10 @@ class Track:
     nfl: np.ndarray         # shape (nseg, nwl) number of fluorescence photons produced in segment
     pcv: np.ndarray         # shape (nseg, nwl) Cherenkov photons added to beam in the previous segment
     ncv: np.ndarray         # shape (nseg, nwl) Cherenkov photons in beam at top of segment
+
+    # Optional truth longitudinal profile metadata
+    xmax: Optional[float] = None
+    profile: Optional[Any] = None
 
     # Derived Geometrical Properties
     @property

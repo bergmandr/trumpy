@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 import numpy as np
 import awkward as ak
-from scipy.interpolate import CubicSpline
+from scipy.interpolate import CubicSpline, PchipInterpolator
 from trumpy.cherenkov import CherenkovModel, NerlingCherenkov
 from trumpy.fluorescence import FluorescenceModel
 
@@ -67,6 +67,21 @@ class AtmosphericProfile:
         # 0.1 factor converts kg/m^2 to g/cm^2
         grammages = (total_depth - density_integral(alt)) * 0.1
         self._grammage_spline = CubicSpline(alt, grammages, extrapolate=True)
+        self._top_of_atmos = top_of_atmos
+
+        # Monotone inverse lookup: altitude(log(grammage)) for grammage > 0
+        # Altitude is nearly linear in log(X), giving high accuracy up to ~59 km
+        pos = grammages > 0.0
+        g_pos = grammages[pos]
+        a_pos = alt[pos]
+        order = np.argsort(g_pos)
+        g_asc = g_pos[order]
+        a_asc = a_pos[order]
+        strictly_inc = np.concatenate(([True], np.diff(g_asc) > 0.0))
+        self._alt_from_log_grammage = PchipInterpolator(
+            np.log(g_asc[strictly_inc]), a_asc[strictly_inc], extrapolate=True
+        )
+        self._min_pos_grammage = float(g_asc[strictly_inc][0])
 
     # Vectorized public accessors
     def get_density(self, altitude):
@@ -81,6 +96,13 @@ class AtmosphericProfile:
     def get_grammage(self, altitude):
         """Returns vertical grammage (g/cm^2) at a given altitude."""
         return self._grammage_spline(altitude)
+
+    def get_altitude_from_grammage(self, grammage):
+        """Returns altitude (m) corresponding to vertical grammage (g/cm^2)."""
+        g = np.asarray(grammage, dtype=np.float64)
+        safe_g = np.where(g > 0.0, g, self._min_pos_grammage)
+        alt = self._alt_from_log_grammage(np.log(safe_g))
+        return np.where(g > 0.0, alt, self._top_of_atmos)
         
     def get_slant_depth(self, altitude, zenith_angle):
         """Flat earth approximation for tests."""
@@ -207,6 +229,7 @@ class Atmosphere:
     def get_pressure(self, altitudes): return self.profile.get_pressure(altitudes)
     def get_temperature(self, altitudes): return self.profile.get_temperature(altitudes)
     def get_grammage(self, altitudes): return self.profile.get_grammage(altitudes)
+    def get_altitude_from_grammage(self, grammage): return self.profile.get_altitude_from_grammage(grammage)
     def get_slant_depth(self, altitudes, zenith_angle): return self.profile.get_slant_depth(altitudes, zenith_angle)
 
     @staticmethod
